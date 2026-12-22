@@ -66,6 +66,29 @@ failed: 0
 
 It reads standard JUnit XML test reports, which many test tools can write.
 
+## A named stand-in
+
+The fixture that installs a fake writes one property, once. A person does not type it on every test. The same name twice is listed once. An empty value is ignored. Names are sorted. A result file with no such property is unchanged.
+
+```
+python3 proofscope.py --expected examples/stand-in-expected.txt --results examples/stand-in-results.xml
+```
+
+You'll see:
+
+```
+proofscope: ok, with stand-ins: made-up store
+unsupported: 0
+missing: 0
+extra: 0
+duplicated: 0
+skipped: 0
+not-skipped: 0
+failed: 0
+```
+
+The exit stays 0. A gap stays `proofscope: gap`, and the stand-ins are the next line, so a failure is not called ok.
+
 ## Jest and Go
 
 These two samples are the published shapes, copied here so you can see the command and the expected list. Jest and Go were not run on the machine that added them.

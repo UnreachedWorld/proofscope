@@ -26,6 +26,8 @@ The default JUnit checks remain strict. A count discrepancy lists the header val
 
 Optional `--expect-revision` reads a `proofscope_revision` field from the results. The stamp is what the runner said, so it catches a mix-up, not a lie. The plugin writes it only from a value the caller passes, and only when that value is 40 lowercase hex characters. A missing field is unknown and is never ok. Two different revisions are a mismatch, and both are printed. Without the option, the report is unchanged.
 
+A `proofscope_stand_in` property names a fake the fixture installed. The fixture writes it once. Spaces at the ends are dropped. An empty value is ignored. The same name twice is listed once. Names are sorted. When the run would have been ok, the first line is `proofscope: ok, with stand-ins: ` and then the names. When the run is a gap, the first line stays `proofscope: gap` and the next line is `stand-ins: ` and then the names. The exit code does not change because of the name. A result with no such property is unchanged. A stand-in nobody names is not seen.
+
 ## The report and the exit
 
 The report is plain text. Identities are sorted by classname, then name. Suite-error lines are sorted too. The order of the inputs does not change the report.

@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<testsuite tests="1">
+  <testcase classname="kit.Test" name="test_copy">
+    <properties>
+      <property name="proofscope_stand_in" value="made-up store"/>
+    </properties>
+  </testcase>
+</testsuite>

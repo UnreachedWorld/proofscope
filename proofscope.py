@@ -329,6 +329,22 @@ def pytest_subtest_evidence(path, suite):
     return len(subtests)
 
 
+def case_stand_ins(case):
+    """Reads proofscope_stand_in names on one testcase (proofscope)."""
+    names = []
+    for prop in case.findall("properties/property"):
+        if prop.get("name") != "proofscope_stand_in":
+            continue
+        value = prop.get("value")
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if value == "":
+            continue
+        names.append(value)
+    return names
+
+
 def case_revisions(case):
     """Reads proofscope_revision values on one testcase (proofscope)."""
     values = []
@@ -384,7 +400,7 @@ def revision_verdict(expect, observations):
     return "match", []
 
 
-def load_results(paths, pytest_report_log=None, revisions=None):
+def load_results(paths, pytest_report_log=None, revisions=None, stand_ins=None):
     """Reads every testcase once from each result file (proofscope)."""
     records = []
     unsupported = []
@@ -451,6 +467,8 @@ def load_results(paths, pytest_report_log=None, revisions=None):
                     revisions.extend(values)
                 else:
                     revisions.append(None)
+            if stand_ins is not None:
+                stand_ins.extend(case_stand_ins(case))
             if kind == "unsupported":
                 unsupported.append("unsupported record " + identity_text(identity))
     return records, unsupported, notes
@@ -461,9 +479,12 @@ def check(expected_path, result_paths, *, pytest_report_log=None, expect_revisio
     if expect_revision is not None and re.fullmatch(r"[0-9a-f]{40}", expect_revision) is None:
         return 2, "proofscope: input\nexpect-revision must be 40 lowercase hex characters\n"
     revisions = [] if expect_revision is not None else None
+    stand_ins = []
     try:
         expected, expected_skips = load_expected(expected_path)
-        records, unsupported, notes = load_results(result_paths, pytest_report_log, revisions)
+        records, unsupported, notes = load_results(
+            result_paths, pytest_report_log, revisions, stand_ins
+        )
     except ValueError as error:
         return 2, "proofscope: input\n" + str(error) + "\n"
     passed = Counter(identity for identity, kind in records if kind == "passed")
@@ -505,12 +526,23 @@ def check(expected_path, result_paths, *, pytest_report_log=None, expect_revisio
     unsupported = sorted(unsupported)
     gap = any(items for _title, items, _counts in sections) or bool(unsupported)
     lines = ["proofscope: gap" if gap else "proofscope: ok", *notes]
+    shown_names = sorted(set(stand_ins))
+    shown = ", ".join(show_field(name) for name in shown_names)
+    if shown and not gap:
+        lines[0] = "proofscope: ok, with stand-ins: " + shown
+    elif shown:
+        lines.insert(1, "stand-ins: " + shown)
     if expect_revision is not None:
         status, extra = revision_verdict(expect_revision, revisions)
         if status != "match":
-            lines[0] = "proofscope: unknown" if status == "unknown" else "proofscope: gap"
+            if shown and lines[0].startswith("proofscope: ok"):
+                lines[0] = "proofscope: unknown" if status == "unknown" else "proofscope: gap"
+                lines.insert(1, "stand-ins: " + shown)
+            else:
+                lines[0] = "proofscope: unknown" if status == "unknown" else "proofscope: gap"
             gap = True
-            for offset, line in enumerate(extra, start=1):
+            insert_at = 2 if shown else 1
+            for offset, line in enumerate(extra, start=insert_at):
                 lines.insert(offset, line)
     lines.append(f"unsupported: {len(unsupported)}")
     for item in unsupported:

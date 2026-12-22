@@ -1432,3 +1432,75 @@ def test_the_readme_and_spec_say_the_stamp_is_the_runner_word(tmp_path):
     assert STAMP_SENTENCE in readme
     assert STAMP_SENTENCE in spec
     assert CI_REVISION_LINE in readme
+
+
+def test_a_named_stand_in_is_not_a_plain_ok(tmp_path):
+    """A results file that names a stand-in does not say plain ok."""
+    body = case(
+        "kit.Test",
+        "test_copy",
+        '<properties><property name="proofscope_stand_in" value="made-up store"/></properties>',
+    )
+    code, report = run(tmp_path, ["kit.Test\ttest_copy"], [body])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok, with stand-ins: made-up store"
+
+
+def test_stand_in_names_are_unique_and_sorted(tmp_path):
+    """Empty and repeated stand-in names drop out, and the rest are sorted."""
+    body = case(
+        "kit.Test",
+        "test_copy",
+        "<properties>"
+        '<property name="proofscope_stand_in" value="made-up store"/>'
+        '<property name="proofscope_stand_in" value=""/>'
+        '<property name="proofscope_stand_in" value=" fake systemctl "/>'
+        '<property name="proofscope_stand_in" value="made-up store"/>'
+        "</properties>",
+    )
+    code, report = run(tmp_path, ["kit.Test\ttest_copy"], [body])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok, with stand-ins: fake systemctl, made-up store"
+
+
+def test_a_gap_keeps_gap_and_names_the_stand_in(tmp_path):
+    """A missing test stays a gap, and the stand-in is the next line."""
+    body = case(
+        "kit.Test",
+        "test_other",
+        '<properties><property name="proofscope_stand_in" value="made-up store"/></properties>',
+    )
+    code, report = run(tmp_path, ["kit.Test\ttest_copy"], [body])
+    assert code == 1, report
+    lines = report.splitlines()
+    assert lines[0] == "proofscope: gap"
+    assert lines[1] == "stand-ins: made-up store"
+
+
+def test_no_stand_in_field_stays_plain_ok(tmp_path):
+    """A result with no stand-in field still says plain ok."""
+    code, report = run(tmp_path, ["kit.Test\ttest_copy"], [case("kit.Test", "test_copy")])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok"
+    assert "stand-in" not in report
+
+
+def test_the_readme_stand_in_command_prints_the_named_line():
+    """The README stand-in command prints the named line and exits 0."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/stand-in-expected.txt"),
+            "--results",
+            str(ROOT / "examples/stand-in-results.xml"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok, with stand-ins: made-up store"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    command = "python3 proofscope.py --expected examples/stand-in-expected.txt --results examples/stand-in-results.xml"
+    assert command in readme
