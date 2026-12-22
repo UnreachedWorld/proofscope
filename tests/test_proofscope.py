@@ -1141,3 +1141,230 @@ def test_opt_in_requires_original_nodeid_metadata(tmp_path):
     code, report = proofscope.check(expected, [result], pytest_report_log=log)
     assert code == 1
     assert "node ID" in report
+
+
+RIVET_HEAD = "389d8777007e514b3219ebcead0271737cc084f5"
+OTHER_HEAD = "4630995155f3976ec89f48099beb8abcb68c5a49"
+LEFT_HEAD = "a" * 40
+RIGHT_HEAD = "b" * 40
+STAMP_SENTENCE = "The stamp is what the runner said, so it catches a mix-up, not a lie."
+CI_REVISION_LINE = 'python -m pytest -p proofscope_pytest --proofscope-revision "$GITHUB_SHA" --junitxml results.xml'
+
+
+def run_cli(tmp_path, expected_lines, xml_bodies, extra=()):
+    """Runs the command on fixtures and returns the code and both streams (proofscope)."""
+    expected = tmp_path / "expected.txt"
+    write_expected(expected, expected_lines)
+    command = [sys.executable, str(TOOL), "--expected", str(expected)]
+    for index, body in enumerate(xml_bodies):
+        path = tmp_path / f"result-{index}.xml"
+        write_xml(path, body)
+        command.extend(["--results", str(path)])
+    command.extend(extra)
+    done = subprocess.run(command, capture_output=True, text=True)
+    return done.returncode, done.stdout, done.stderr
+
+
+def revision_body(classname, name, revision):
+    """One suite whose testcase carries a caller revision, or none (proofscope)."""
+    inner = ""
+    if revision is not None:
+        inner = f'<properties><property name="proofscope_revision" value="{revision}"/></properties>'
+    return "<testsuite>" + case(classname, name, inner) + "</testsuite>"
+
+
+def test_results_from_389d87770_offered_for_another_head_are_not_ok(tmp_path):
+    """Results with no revision, the kind 389d87770 checked, are unknown for another head."""
+    code, report, _err = run_cli(
+        tmp_path,
+        ["shop.Test\ttest_buy"],
+        [revision_body("shop.Test", "test_buy", None)],
+        ("--expect-revision", OTHER_HEAD),
+    )
+    assert code == 1, report
+    assert report.startswith("proofscope: unknown\n")
+    assert "proofscope: ok" not in report
+    assert f"revision missing: expected {OTHER_HEAD}" in report
+    assert RIVET_HEAD not in report
+
+
+def test_a_stamped_revision_offered_for_another_head_prints_both(tmp_path):
+    """A result stamped 389d87770 and offered for another head names both revisions."""
+    code, report, _err = run_cli(
+        tmp_path,
+        ["shop.Test\ttest_buy"],
+        [revision_body("shop.Test", "test_buy", RIVET_HEAD)],
+        ("--expect-revision", OTHER_HEAD),
+    )
+    assert code == 1, report
+    assert report.startswith("proofscope: gap\n")
+    assert f"revision mismatch: expected {OTHER_HEAD}, found {RIVET_HEAD}" in report
+    assert "proofscope: ok" not in report
+
+
+def test_two_tests_with_different_revisions_are_a_mismatch(tmp_path):
+    """Two tests in one file do not collapse to the first revision."""
+    body = (
+        "<testsuite>"
+        + case("shop.Test", "test_buy", f'<properties><property name="proofscope_revision" value="{RIGHT_HEAD}"/></properties>')
+        + case("shop.Test", "test_sell", f'<properties><property name="proofscope_revision" value="{LEFT_HEAD}"/></properties>')
+        + "</testsuite>"
+    )
+    code, report, _err = run_cli(
+        tmp_path,
+        ["shop.Test\ttest_buy", "shop.Test\ttest_sell"],
+        [body],
+        ("--expect-revision", LEFT_HEAD),
+    )
+    assert code == 1, report
+    assert f"revision mismatch: expected {LEFT_HEAD}, found {LEFT_HEAD} {RIGHT_HEAD}" in report
+    assert "proofscope: ok" not in report
+
+
+def test_two_result_files_with_different_revisions_are_a_mismatch(tmp_path):
+    """Two result files do not collapse to the first revision."""
+    code, report, _err = run_cli(
+        tmp_path,
+        ["shop.Test\ttest_buy"],
+        [revision_body("shop.Test", "test_buy", RIGHT_HEAD), revision_body("shop.Test", "test_buy", LEFT_HEAD)],
+        ("--expect-revision", LEFT_HEAD),
+    )
+    assert code == 1, report
+    assert "duplicated: 1" in report
+    assert f"revision mismatch: expected {LEFT_HEAD}, found {LEFT_HEAD} {RIGHT_HEAD}" in report
+    assert "proofscope: ok" not in report
+
+
+def test_a_matching_revision_keeps_today_output(tmp_path):
+    """With a matching stamp the report matches the report that ignores the stamp."""
+    stamped = revision_body("shop.Test", "test_buy", OTHER_HEAD)
+    plain = revision_body("shop.Test", "test_buy", None)
+    plain_code, plain_report, _err = run_cli(tmp_path, ["shop.Test\ttest_buy"], [plain])
+    stamped_dir = tmp_path / "stamped"
+    stamped_dir.mkdir()
+    stamped_code, stamped_report, _err = run_cli(stamped_dir, ["shop.Test\ttest_buy"], [stamped])
+    matched_dir = tmp_path / "matched"
+    matched_dir.mkdir()
+    matched_code, matched_report, _err = run_cli(
+        matched_dir,
+        ["shop.Test\ttest_buy"],
+        [stamped],
+        ("--expect-revision", OTHER_HEAD),
+    )
+    assert plain_code == 0
+    assert stamped_code == 0
+    assert matched_code == 0
+    assert stamped_report == plain_report
+    assert matched_report == plain_report
+
+
+def test_a_bad_expect_revision_is_refused_before_the_results(tmp_path):
+    """A hash that is not 40 lowercase hex is an input error and the results are not read."""
+    missing = tmp_path / "missing.xml"
+    code, report, _err = run_cli(
+        tmp_path,
+        ["shop.Test\ttest_buy"],
+        [],
+        ("--results", str(missing), "--expect-revision", "NOT-A-HASH"),
+    )
+    assert code == 2, report
+    assert report.startswith("proofscope: input\n")
+    assert "40 lowercase hex characters" in report
+    assert "cannot read" not in report
+    assert "proofscope: ok" not in report
+
+
+def test_a_report_log_revision_that_differs_is_a_mismatch(tmp_path):
+    """A report log revision is not dropped when it disagrees with JUnit."""
+    import json
+
+    expected, result = subtest_fixture(tmp_path)
+    source = result.read_text(encoding="utf-8")
+    result.write_text(
+        source.replace(
+            "<properties>",
+            f'<properties><property name="proofscope_revision" value="{LEFT_HEAD}"/>',
+        ),
+        encoding="utf-8",
+    )
+    log = write_subtest_log(tmp_path)
+    rows = []
+    for line in log.read_text(encoding="utf-8").splitlines():
+        event = json.loads(line)
+        if "user_properties" in event:
+            event["user_properties"].append(["proofscope_revision", RIGHT_HEAD])
+        rows.append(json.dumps(event))
+    log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(TOOL), "--expected", str(expected), "--results", str(result),
+         "--pytest-report-log", str(log), "--expect-revision", LEFT_HEAD],
+        capture_output=True, text=True,
+    )
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"revision mismatch: expected {LEFT_HEAD}, found {LEFT_HEAD} {RIGHT_HEAD}" in done.stdout
+    assert "proofscope: ok" not in done.stdout
+
+
+def test_the_plugin_stamps_a_callers_revision_and_refuses_any_other(tmp_path):
+    """The plugin writes a passed hash, and a bad hash stops the run with nothing stamped."""
+    sample = tmp_path / "sample"
+    sample.mkdir()
+    (sample / "test_one.py").write_text("def test_one():\n    assert True\n", encoding="utf-8")
+    env = os.environ.copy()
+    env.pop("PROOFSCOPE_REVISION", None)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONPATH"] = str(ROOT)
+    junit = tmp_path / "results.xml"
+
+    def invoke(extra, revision_env=None):
+        run_env = dict(env)
+        if revision_env is None:
+            run_env.pop("PROOFSCOPE_REVISION", None)
+        else:
+            run_env["PROOFSCOPE_REVISION"] = revision_env
+        if junit.exists():
+            junit.unlink()
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "proofscope_pytest", "-p", "no:xdist",
+             "-p", "no:cacheprovider", "-o", "addopts=", "--junitxml", str(junit), str(sample), *extra],
+            cwd=tmp_path, capture_output=True, text=True, env=run_env,
+        )
+        text = junit.read_text(encoding="utf-8") if junit.exists() else ""
+        return done.returncode, done.stdout + done.stderr, text
+
+    absent_code, _absent_out, absent_xml = invoke(())
+    assert absent_code == 0, _absent_out
+    assert "proofscope_revision" not in absent_xml
+    option_code, option_out, option_xml = invoke(("--proofscope-revision", OTHER_HEAD))
+    assert option_code == 0, option_out
+    assert f'name="proofscope_revision" value="{OTHER_HEAD}"' in option_xml
+    env_code, env_out, env_xml = invoke((), RIVET_HEAD)
+    assert env_code == 0, env_out
+    assert f'name="proofscope_revision" value="{RIVET_HEAD}"' in env_xml
+    bad_code, bad_out, bad_xml = invoke(("--proofscope-revision", "NOT-A-HASH"))
+    assert bad_code != 0, bad_out
+    assert "40 lowercase hex characters" in bad_out
+    assert "proofscope_revision" not in bad_xml
+    assert "1 passed" not in bad_out
+    clash_code, clash_out, clash_xml = invoke(("--proofscope-revision", OTHER_HEAD), RIVET_HEAD)
+    assert clash_code != 0, clash_out
+    assert "proofscope_revision" not in clash_xml
+    assert "1 passed" not in clash_out
+
+
+def test_the_plugin_does_not_look_up_a_commit():
+    """The stamping plugin has no commit lookup of its own."""
+    text = (ROOT / "proofscope_pytest.py").read_text(encoding="utf-8")
+    assert "subprocess" not in text
+    assert "rev-parse" not in text
+    assert "PROOFSCOPE_REVISION" in text
+    assert "--proofscope-revision" in text or "proofscope-revision" in text
+
+
+def test_the_readme_and_spec_say_the_stamp_is_the_runner_word(tmp_path):
+    """README and SPEC use one sentence, and README shows the CI line."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+    assert STAMP_SENTENCE in readme
+    assert STAMP_SENTENCE in spec
+    assert CI_REVISION_LINE in readme

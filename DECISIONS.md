@@ -1,0 +1,4 @@
+# Decisions
+
+- Kiln, test choice, 22 December 2026: when `--proofscope-revision` and `PROOFSCOPE_REVISION` are both set and differ, the run is refused at the start and nothing is stamped. When they match, that hash is stamped. An empty environment value counts as absent. The plugin does not look up a commit.
+- Kiln, test choice, 22 December 2026: a missing `proofscope_revision` with `--expect-revision` prints `proofscope: unknown` and exits 1. A mismatch prints `proofscope: gap`, the expected hash, and every distinct hash found, sorted, and exits 1. A hash that is not 40 lowercase hex on `--expect-revision` exits 2 before the results are read. Report-log events that already carry a run marker are part of the same revision set. A log that cannot be read stays on the existing unsupported path.

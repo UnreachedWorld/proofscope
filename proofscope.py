@@ -8,6 +8,7 @@ game code and does not use the network.
 """
 import argparse
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -328,13 +329,71 @@ def pytest_subtest_evidence(path, suite):
     return len(subtests)
 
 
-def load_results(paths, pytest_report_log=None):
+def case_revisions(case):
+    """Reads proofscope_revision values on one testcase (proofscope)."""
+    values = []
+    for prop in case.findall("properties/property"):
+        if prop.get("name") != "proofscope_revision":
+            continue
+        value = prop.get("value")
+        values.append(value if isinstance(value, str) else "")
+    return values
+
+
+def report_log_revisions(path):
+    """Reads proofscope_revision from stamped report-log events (proofscope)."""
+    with Path(path).open(encoding="utf-8") as stream:
+        events = [json.loads(line, object_pairs_hook=unique_json_fields) for line in stream]
+    found = []
+    for event in events:
+        if not isinstance(event, dict):
+            raise ValueError("expected a JSON-lines object for each event")
+        props = event.get("user_properties")
+        if not isinstance(props, list):
+            continue
+        stamped = False
+        values = []
+        for pair in props:
+            if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                raise ValueError("invalid evidence property")
+            name, value = pair
+            if name in ("proofscope_run_id", "proofscope_nodeid"):
+                stamped = True
+            if name == "proofscope_revision":
+                values.append(value if isinstance(value, str) else "")
+        if not stamped and not values:
+            continue
+        if not values:
+            found.append(None)
+        else:
+            found.extend(values)
+    return found
+
+
+def revision_verdict(expect, observations):
+    """Says whether the stamped revisions match, disagree, or are missing (proofscope)."""
+    missing = any(item is None or item == "" for item in observations)
+    found = sorted({item for item in observations if isinstance(item, str) and item != ""})
+    if missing or not found:
+        return "unknown", [f"revision missing: expected {expect}"]
+    if found != [expect]:
+        shown = " ".join(show_field(item) for item in found)
+        return "mismatch", [f"revision mismatch: expected {expect}, found {shown}"]
+    return "match", []
+
+
+def load_results(paths, pytest_report_log=None, revisions=None):
     """Reads every testcase once from each result file (proofscope)."""
     records = []
     unsupported = []
     notes = []
     if pytest_report_log is not None and len(paths) != 1:
         raise ValueError("pytest report log requires exactly one JUnit result")
+    if revisions is not None and pytest_report_log is not None:
+        try:
+            revisions.extend(report_log_revisions(pytest_report_log))
+        except (OSError, ValueError):
+            pass
     for path in paths:
         file_path = Path(path)
         try:
@@ -378,16 +437,25 @@ def load_results(paths, pytest_report_log=None):
             kind = outcome(case, parents)
             identity = (classname, name)
             records.append((identity, kind))
+            if revisions is not None:
+                values = case_revisions(case)
+                if values:
+                    revisions.extend(values)
+                else:
+                    revisions.append(None)
             if kind == "unsupported":
                 unsupported.append("unsupported record " + identity_text(identity))
     return records, unsupported, notes
 
 
-def check(expected_path, result_paths, *, pytest_report_log=None):
+def check(expected_path, result_paths, *, pytest_report_log=None, expect_revision=None):
     """Compares expected runs and skips with the results and returns an exit code and a report (proofscope, a126)."""
+    if expect_revision is not None and re.fullmatch(r"[0-9a-f]{40}", expect_revision) is None:
+        return 2, "proofscope: input\nexpect-revision must be 40 lowercase hex characters\n"
+    revisions = [] if expect_revision is not None else None
     try:
         expected, expected_skips = load_expected(expected_path)
-        records, unsupported, notes = load_results(result_paths, pytest_report_log)
+        records, unsupported, notes = load_results(result_paths, pytest_report_log, revisions)
     except ValueError as error:
         return 2, "proofscope: input\n" + str(error) + "\n"
     passed = Counter(identity for identity, kind in records if kind == "passed")
@@ -429,6 +497,13 @@ def check(expected_path, result_paths, *, pytest_report_log=None):
     unsupported = sorted(unsupported)
     gap = any(items for _title, items, _counts in sections) or bool(unsupported)
     lines = ["proofscope: gap" if gap else "proofscope: ok", *notes]
+    if expect_revision is not None:
+        status, extra = revision_verdict(expect_revision, revisions)
+        if status != "match":
+            lines[0] = "proofscope: unknown" if status == "unknown" else "proofscope: gap"
+            gap = True
+            for offset, line in enumerate(extra, start=1):
+                lines.insert(offset, line)
     lines.append(f"unsupported: {len(unsupported)}")
     for item in unsupported:
         lines.append(item)
@@ -522,11 +597,20 @@ def main(argv=None):
     parser.add_argument("--expected", required=True, action="append")
     parser.add_argument("--results", required=True, action="append")
     parser.add_argument("--pytest-report-log", help="pytest 9 report-log JSONL stamped by proofscope_pytest in the same invocation as JUnit")
+    parser.add_argument("--expect-revision", help="40 lowercase hex characters the results must all carry")
     args = parser.parse_args(incoming)
+    if args.expect_revision is not None and re.fullmatch(r"[0-9a-f]{40}", args.expect_revision) is None:
+        sys.stdout.write("proofscope: input\nexpect-revision must be 40 lowercase hex characters\n")
+        return 2
     if len(args.expected) != 1:
         sys.stdout.write("proofscope: input\none expected list only\n")
         return 2
-    code, report = check(args.expected[0], args.results, pytest_report_log=args.pytest_report_log)
+    code, report = check(
+        args.expected[0],
+        args.results,
+        pytest_report_log=args.pytest_report_log,
+        expect_revision=args.expect_revision,
+    )
     sys.stdout.write(report)
     return code
 

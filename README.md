@@ -192,6 +192,14 @@ Use the collected parent cases in `expected.txt`. The stamping plugin records on
 
 The marker checks consistency between artifacts from a trusted test runner. It supplies no authentication, commit binding, or freshness guarantee. An older matching pair can pass. Verify the commit and run separately when using the result as a release gate.
 
+The stamp is what the runner said, so it catches a mix-up, not a lie.
+
+```sh
+python -m pytest -p proofscope_pytest --proofscope-revision "$GITHUB_SHA" --junitxml results.xml
+```
+
+`--expect-revision` then reads that field. A missing field is unknown and is never ok. Different revisions are a mismatch, and both are printed. Without the option, the report is unchanged.
+
 Without `-p proofscope_pytest`, the opt-in comparison reports GAP for missing evidence stamps. Re-run pytest with the plugin and capture both files together.
 
 Use distinct pytest subtest contexts, such as `with subtests.test(msg="tax case", rate="standard"):`. The message and keyword arguments distinguish subtests within the same parent. Duplicate contexts, a truncated log, or a nonpassing outcome keep GAP. Default JUnit-only checks remain strict.
