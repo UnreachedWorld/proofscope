@@ -1148,7 +1148,7 @@ OTHER_HEAD = "4630995155f3976ec89f48099beb8abcb68c5a49"
 LEFT_HEAD = "a" * 40
 RIGHT_HEAD = "b" * 40
 STAMP_SENTENCE = "The stamp is what the runner said, so it catches a mix-up, not a lie."
-CI_REVISION_LINE = 'python -m pytest -p proofscope_pytest --proofscope-revision "$GITHUB_SHA" --junitxml results.xml'
+CI_REVISION_LINE = 'python3 -m pytest -p proofscope_pytest --proofscope-revision "$GITHUB_SHA" --junitxml results.xml'
 
 
 def run_cli(tmp_path, expected_lines, xml_bodies, extra=()):
