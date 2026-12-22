@@ -1504,3 +1504,147 @@ def test_the_readme_stand_in_command_prints_the_named_line():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     command = "python3 proofscope.py --expected examples/stand-in-expected.txt --results examples/stand-in-results.xml"
     assert command in readme
+
+
+def init_repo(repo):
+    """Makes a tiny git checkout the changed-test line can read (proofscope)."""
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "src").mkdir()
+    (repo / "tests").mkdir()
+    (repo / "src" / "app.py").write_text("one\n", encoding="utf-8")
+    (repo / "tests" / "test_keep.py").write_text("one\n", encoding="utf-8")
+    (repo / "tests" / "test_drop.py").write_text("one\n", encoding="utf-8")
+    commit_repo(repo, "base")
+
+
+def commit_repo(repo, message):
+    """Commits the tiny checkout with a fixed name (proofscope)."""
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Kiln",
+            "-c",
+            "user.email=kiln@agentbox",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ],
+        check=True,
+    )
+    done = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def test_a_base_names_tests_the_change_edited_or_removed(tmp_path):
+    """The line names edited and removed test files, and the exit stays ok."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    base = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (repo / "src" / "app.py").write_text("two\n", encoding="utf-8")
+    (repo / "tests" / "test_keep.py").write_text("two\n", encoding="utf-8")
+    (repo / "tests" / "test_drop.py").unlink()
+    (repo / "tests" / "test_new.py").write_text("new\n", encoding="utf-8")
+    commit_repo(repo, "change")
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+            "--base",
+            base,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok"
+    assert done.stdout.splitlines()[1] == "tests changed by this change: tests/test_drop.py, tests/test_keep.py"
+    assert "src/app.py" not in done.stdout
+    assert "test_new.py" not in done.stdout
+
+
+def test_a_base_that_cannot_be_read_does_not_fail(tmp_path):
+    """A bad base is unknown, and an ok result still exits 0."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+            "--base",
+            "not-a-commit",
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "tests changed by this change: unknown" in done.stdout.splitlines()
+
+
+def test_no_base_leaves_the_report_unchanged():
+    """Without a base, the report does not name changed tests."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok"
+    assert "tests changed" not in done.stdout
+
+
+def test_the_readme_base_command_names_this_test_file():
+    """The README base command names this test file and still exits 0."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+            "--base",
+            "a12f4baffb",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok"
+    assert done.stdout.splitlines()[1] == "tests changed by this change: tests/test_proofscope.py"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    command = "python3 proofscope.py --expected examples/expected.txt --results examples/results.xml --base a12f4baffb"
+    assert command in readme

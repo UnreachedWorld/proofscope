@@ -9,6 +9,7 @@ game code and does not use the network.
 import argparse
 import json
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -474,7 +475,55 @@ def load_results(paths, pytest_report_log=None, revisions=None, stand_ins=None):
     return records, unsupported, notes
 
 
-def check(expected_path, result_paths, *, pytest_report_log=None, expect_revision=None):
+def is_test_file(path):
+    """Says whether a path is a test file the change line should name (proofscope)."""
+    name = Path(path).name
+    return (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+
+
+def changed_tests_line(base):
+    """Names test files edited or removed since base. A miss does not fail the check (proofscope)."""
+    if not isinstance(base, str) or base.strip() == "":
+        return "tests changed by this change: unknown"
+    try:
+        shown = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", base + "^{commit}"],
+            capture_output=True,
+            text=True,
+        )
+        if shown.returncode != 0:
+            return "tests changed by this change: unknown"
+        diff = subprocess.run(
+            [
+                "git",
+                "diff",
+                "--no-renames",
+                "--name-status",
+                "--diff-filter=DM",
+                shown.stdout.strip(),
+                "HEAD",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if diff.returncode != 0:
+            return "tests changed by this change: unknown"
+    except OSError:
+        return "tests changed by this change: unknown"
+    names = []
+    for raw in diff.stdout.splitlines():
+        parts = raw.split("\t")
+        if len(parts) != 2 or parts[0] not in ("D", "M"):
+            continue
+        if is_test_file(parts[1]):
+            names.append(parts[1])
+    names = sorted(set(names))
+    if not names:
+        return "tests changed by this change: none"
+    return "tests changed by this change: " + ", ".join(names)
+
+
+def check(expected_path, result_paths, *, pytest_report_log=None, expect_revision=None, base=None):
     """Compares expected runs and skips with the results and returns an exit code and a report (proofscope, a126)."""
     if expect_revision is not None and re.fullmatch(r"[0-9a-f]{40}", expect_revision) is None:
         return 2, "proofscope: input\nexpect-revision must be 40 lowercase hex characters\n"
@@ -544,6 +593,8 @@ def check(expected_path, result_paths, *, pytest_report_log=None, expect_revisio
             insert_at = 2 if shown else 1
             for offset, line in enumerate(extra, start=insert_at):
                 lines.insert(offset, line)
+    if base is not None:
+        lines.append(changed_tests_line(base))
     lines.append(f"unsupported: {len(unsupported)}")
     for item in unsupported:
         lines.append(item)
@@ -638,6 +689,7 @@ def main(argv=None):
     parser.add_argument("--results", required=True, action="append")
     parser.add_argument("--pytest-report-log", help="pytest 9 report-log JSONL stamped by proofscope_pytest in the same invocation as JUnit")
     parser.add_argument("--expect-revision", help="40 lowercase hex characters the results must all carry")
+    parser.add_argument("--base", help="commit the checked change started from; names test files it edited or removed")
     args = parser.parse_args(incoming)
     if args.expect_revision is not None and re.fullmatch(r"[0-9a-f]{40}", args.expect_revision) is None:
         sys.stdout.write("proofscope: input\nexpect-revision must be 40 lowercase hex characters\n")
@@ -650,6 +702,7 @@ def main(argv=None):
         args.results,
         pytest_report_log=args.pytest_report_log,
         expect_revision=args.expect_revision,
+        base=args.base,
     )
     sys.stdout.write(report)
     return code

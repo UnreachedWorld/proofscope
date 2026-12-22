@@ -89,6 +89,16 @@ failed: 0
 
 The exit stays 0. A gap stays `proofscope: gap`, and the stand-ins are the next line, so a failure is not called ok.
 
+## Tests the change itself edited
+
+Run this inside the checkout. `BASE` is the commit the change started from. The line names test files that range edited or removed. A new test file is not listed. The exit does not change.
+
+```
+python3 proofscope.py --expected examples/expected.txt --results examples/results.xml --base a12f4baffb
+```
+
+On this branch that prints `tests changed by this change: tests/test_proofscope.py` under `proofscope: ok`. `none` means no test file was edited or removed. `unknown` means the base could not be read.
+
 ## Jest and Go
 
 These two samples are the published shapes, copied here so you can see the command and the expected list. Jest and Go were not run on the machine that added them.

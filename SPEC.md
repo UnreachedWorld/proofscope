@@ -28,6 +28,8 @@ Optional `--expect-revision` reads a `proofscope_revision` field from the result
 
 A `proofscope_stand_in` property names a fake the fixture installed. The fixture writes it once. Spaces at the ends are dropped. An empty value is ignored. The same name twice is listed once. Names are sorted. When the run would have been ok, the first line is `proofscope: ok, with stand-ins: ` and then the names. When the run is a gap, the first line stays `proofscope: gap` and the next line is `stand-ins: ` and then the names. The exit code does not change because of the name. A result with no such property is unchanged. A stand-in nobody names is not seen.
 
+Optional `--base` names the commit the checked change started from. The report then has one line, `tests changed by this change: `, listing test files that `git diff` says were edited or removed between that commit and HEAD. A test file's name starts with `test_` and ends with `.py`, or ends with `_test.py`. Added files are not listed. A rename counts as the old path removed. The names are sorted. `none` means there were no such files. `unknown` means the base or the diff could not be read. The line does not change the exit code. Without `--base`, the report is unchanged.
+
 ## The report and the exit
 
 The report is plain text. Identities are sorted by classname, then name. Suite-error lines are sorted too. The order of the inputs does not change the report.
