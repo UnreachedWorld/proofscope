@@ -43,7 +43,7 @@ cd proofscope
 python3 proofscope.py --expected examples/expected.txt --results examples/results.xml
 ```
 
-To write the expected list from pytest, keep pytest's own exit status. A failed collection does not replace the expected list:
+To write the expected list from pytest, install pytest first. Keep pytest's own exit status. A failed collection does not replace the expected list:
 
 ```
 python3 -m pytest --collect-only -q > collected.txt || exit $?
@@ -60,6 +60,7 @@ missing: 0
 extra: 0
 duplicated: 0
 skipped: 0
+not-skipped: 0
 failed: 0
 ```
 
@@ -79,6 +80,19 @@ JEST_JUNIT_CLASSNAME="{classname}" JEST_JUNIT_TITLE="{title}" jest --reporters=j
 python3 proofscope.py --expected examples/jest-expected.txt --results examples/jest-junit.xml
 ```
 
+You'll see:
+
+```
+proofscope: ok
+unsupported: 0
+missing: 0
+extra: 0
+duplicated: 0
+skipped: 0
+not-skipped: 0
+failed: 0
+```
+
 Go, through gotestsum. The sample keeps the first testcase from the report in https://github.com/gotestyourself/gotestsum/issues/22 (`classname="job"`, `name="TestOne"`, time `75.350s`, Go 1.10.3). That report repeats names, so this file does not copy it whole. The suite count is 1, and the suite name there is `MySuite`.
 
 ```
@@ -87,6 +101,19 @@ gotestsum --junitfile examples/gotestsum-junit.xml -- ./...
 
 ```
 python3 proofscope.py --expected examples/gotestsum-expected.txt --results examples/gotestsum-junit.xml
+```
+
+You'll see:
+
+```
+proofscope: ok
+unsupported: 0
+missing: 0
+extra: 0
+duplicated: 0
+skipped: 0
+not-skipped: 0
+failed: 0
 ```
 
 ## Use it in GitHub Actions
@@ -198,7 +225,7 @@ The stamp is what the runner said, so it catches a mix-up, not a lie.
 python3 -m pytest -p proofscope_pytest --proofscope-revision "$GITHUB_SHA" --junitxml results.xml
 ```
 
-`--expect-revision` then reads that field. A missing field is unknown and is never ok. Different revisions are a mismatch, and both are printed. Without the option, the report is unchanged.
+`--expect-revision` then reads that field. A missing field is unknown and is never ok. If the revision in the report log cannot be read, the result is unknown and the exit is 1. Different revisions are a mismatch, and both are printed. Without the option, the report is unchanged.
 
 Without `-p proofscope_pytest`, the opt-in comparison reports GAP for missing evidence stamps. Re-run pytest with the plugin and capture both files together.
 
