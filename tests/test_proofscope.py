@@ -1305,6 +1305,70 @@ def test_a_report_log_revision_that_differs_is_a_mismatch(tmp_path):
     assert "proofscope: ok" not in done.stdout
 
 
+def offer_log(tmp_path, *, session_properties=None, collect_properties=None, log_revision=RIGHT_HEAD):
+    """Builds one JUnit file at LEFT_HEAD and a report log, then offers LEFT_HEAD."""
+    import json
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    expected, result = subtest_fixture(tmp_path)
+    source = result.read_text(encoding="utf-8")
+    result.write_text(
+        source.replace(
+            "<properties>",
+            f'<properties><property name="proofscope_revision" value="{LEFT_HEAD}"/>',
+        ),
+        encoding="utf-8",
+    )
+    log = write_subtest_log(tmp_path)
+    rows = []
+    for line in log.read_text(encoding="utf-8").splitlines():
+        event = json.loads(line)
+        if "user_properties" in event:
+            event["user_properties"].append(["proofscope_revision", log_revision])
+        if event.get("$report_type") == "SessionStart" and session_properties is not None:
+            event["user_properties"] = session_properties
+        rows.append(event)
+    if collect_properties is not None:
+        rows.insert(1, {
+            "$report_type": "CollectReport",
+            "outcome": "passed",
+            "user_properties": collect_properties,
+        })
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(TOOL), "--expected", str(expected), "--results", str(result),
+         "--pytest-report-log", str(log), "--expect-revision", LEFT_HEAD],
+        capture_output=True, text=True,
+    )
+    return done.returncode, done.stdout
+
+
+def test_a_property_that_is_not_a_pair_does_not_end_ok(tmp_path):
+    """A bad property on the session line or a passing collection line is unknown."""
+    for label, kwargs in (
+        ("session", {"session_properties": ["not-a-pair"]}),
+        ("collection", {"collect_properties": ["not-a-pair"]}),
+    ):
+        code, report = offer_log(tmp_path / label, **kwargs)
+        assert code == 1, (label, report)
+        assert report.startswith("proofscope: unknown\n"), (label, report)
+        assert "invalid evidence property" in report
+        assert "proofscope: ok" not in report
+
+
+def test_a_property_list_that_is_not_a_list_does_not_end_ok(tmp_path):
+    """user_properties that is present but not a list is a failed read, not a skip."""
+    for label, kwargs in (
+        ("session", {"session_properties": {"revision": RIGHT_HEAD}, "log_revision": LEFT_HEAD}),
+        ("collection", {"collect_properties": "not-a-list", "log_revision": LEFT_HEAD}),
+    ):
+        code, report = offer_log(tmp_path / label, **kwargs)
+        assert code == 1, (label, report)
+        assert report.startswith("proofscope: unknown\n"), (label, report)
+        assert "invalid evidence property" in report
+        assert "proofscope: ok" not in report
+
+
 def test_the_plugin_stamps_a_callers_revision_and_refuses_any_other(tmp_path):
     """The plugin writes a passed hash, and a bad hash stops the run with nothing stamped."""
     sample = tmp_path / "sample"

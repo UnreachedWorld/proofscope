@@ -348,9 +348,11 @@ def report_log_revisions(path):
     for event in events:
         if not isinstance(event, dict):
             raise ValueError("expected a JSON-lines object for each event")
-        props = event.get("user_properties")
-        if not isinstance(props, list):
+        if "user_properties" not in event:
             continue
+        props = event["user_properties"]
+        if not isinstance(props, list):
+            raise ValueError("invalid evidence property")
         stamped = False
         values = []
         for pair in props:
@@ -387,13 +389,15 @@ def load_results(paths, pytest_report_log=None, revisions=None):
     records = []
     unsupported = []
     notes = []
+    revision_read_error = None
     if pytest_report_log is not None and len(paths) != 1:
         raise ValueError("pytest report log requires exactly one JUnit result")
     if revisions is not None and pytest_report_log is not None:
         try:
             revisions.extend(report_log_revisions(pytest_report_log))
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as error:
+            revisions.append(None)
+            revision_read_error = error
     for path in paths:
         file_path = Path(path)
         try:
@@ -422,8 +426,12 @@ def load_results(paths, pytest_report_log=None, revisions=None):
                 subtests = pytest_subtest_evidence(pytest_report_log, suites[0])
             except (OSError, ValueError) as error:
                 unsupported.append("pytest report log: " + show_field(str(error)))
+                revision_read_error = None
             else:
                 notes.append(f"pytest report log: {len(cases)} parent cases, {subtests} passing subtests")
+            if revision_read_error is not None:
+                unsupported.append("pytest report log: " + show_field(str(revision_read_error)))
+                revision_read_error = None
         gaps = [detail for suite in suites for detail in suite_count_gaps(suite, subtests)]
         if gaps:
             unsupported.append(f"counts disagree in {path} (" + "; ".join(gaps) + ")")
