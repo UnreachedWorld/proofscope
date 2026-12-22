@@ -184,8 +184,8 @@ When the JUnit header includes subtests absent from its testcase records, ProofS
 For a pytest 9 run with one all-passing JUnit suite, install the optional [pytest-reportlog plugin](https://github.com/pytest-dev/pytest-reportlog) in the test environment. Put the ProofScope checkout on the test runner's Python path and load the included stamping plugin. Capture both files from the same invocation and pass both to ProofScope.
 
 ```sh
-PYTHONPATH=/path/to/proofscope python -m pytest -p proofscope_pytest --junitxml results.xml --report-log results.jsonl
-python /path/to/proofscope/proofscope.py --expected expected.txt --results results.xml --pytest-report-log results.jsonl
+PYTHONPATH=/path/to/proofscope python3 -m pytest -p proofscope_pytest --junitxml results.xml --report-log results.jsonl
+python3 /path/to/proofscope/proofscope.py --expected expected.txt --results results.xml --pytest-report-log results.jsonl
 ```
 
 Use the collected parent cases in `expected.txt`. The stamping plugin records one invocation marker and each full pytest node ID in both files. ProofScope checks those stamps and the parent phases against JUnit, then counts independently identified passing subtests.
@@ -195,7 +195,7 @@ The marker checks consistency between artifacts from a trusted test runner. It s
 The stamp is what the runner said, so it catches a mix-up, not a lie.
 
 ```sh
-python -m pytest -p proofscope_pytest --proofscope-revision "$GITHUB_SHA" --junitxml results.xml
+python3 -m pytest -p proofscope_pytest --proofscope-revision "$GITHUB_SHA" --junitxml results.xml
 ```
 
 `--expect-revision` then reads that field. A missing field is unknown and is never ok. Different revisions are a mismatch, and both are printed. Without the option, the report is unchanged.
