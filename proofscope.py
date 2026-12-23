@@ -330,10 +330,22 @@ def pytest_subtest_evidence(path, suite):
     return len(subtests)
 
 
+def case_properties(case):
+    """Property elements directly under one testcase. A namespace does not matter (proofscope)."""
+    found = []
+    for child in list(case):
+        if local_name(child.tag) != "properties":
+            continue
+        for prop in list(child):
+            if local_name(prop.tag) == "property":
+                found.append(prop)
+    return found
+
+
 def case_stand_ins(case):
     """Reads proofscope_stand_in names on one testcase (proofscope)."""
     names = []
-    for prop in case.findall("properties/property"):
+    for prop in case_properties(case):
         if prop.get("name") != "proofscope_stand_in":
             continue
         value = prop.get("value")
@@ -349,7 +361,7 @@ def case_stand_ins(case):
 def case_revisions(case):
     """Reads proofscope_revision values on one testcase (proofscope)."""
     values = []
-    for prop in case.findall("properties/property"):
+    for prop in case_properties(case):
         if prop.get("name") != "proofscope_revision":
             continue
         value = prop.get("value")
@@ -481,6 +493,26 @@ def is_test_file(path):
     return (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
 
 
+def paths_from_diff(payload):
+    """Decodes NUL-delimited git name-status records into test paths (proofscope)."""
+    if payload.endswith(b"\0"):
+        payload = payload[:-1]
+    if payload == b"":
+        return []
+    parts = payload.split(b"\0")
+    if len(parts) % 2 != 0:
+        raise UnicodeError("incomplete name-status record")
+    names = []
+    for index in range(0, len(parts), 2):
+        status = parts[index].decode("ascii")
+        path = parts[index + 1].decode("utf-8")
+        if status not in ("D", "M"):
+            continue
+        if is_test_file(path):
+            names.append(path)
+    return names
+
+
 def changed_tests_line(base):
     """Names test files edited or removed since base. A miss does not fail the check (proofscope)."""
     if not isinstance(base, str) or base.strip() == "":
@@ -497,6 +529,7 @@ def changed_tests_line(base):
             [
                 "git",
                 "diff",
+                "-z",
                 "--no-renames",
                 "--name-status",
                 "--diff-filter=DM",
@@ -504,19 +537,12 @@ def changed_tests_line(base):
                 "HEAD",
             ],
             capture_output=True,
-            text=True,
         )
         if diff.returncode != 0:
             return "tests changed by this change: unknown"
-    except OSError:
+        names = paths_from_diff(diff.stdout)
+    except (OSError, UnicodeError):
         return "tests changed by this change: unknown"
-    names = []
-    for raw in diff.stdout.splitlines():
-        parts = raw.split("\t")
-        if len(parts) != 2 or parts[0] not in ("D", "M"):
-            continue
-        if is_test_file(parts[1]):
-            names.append(parts[1])
     names = sorted(set(names))
     if not names:
         return "tests changed by this change: none"

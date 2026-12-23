@@ -1648,3 +1648,91 @@ def test_the_readme_base_command_names_this_test_file():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     command = "python3 proofscope.py --expected examples/expected.txt --results examples/results.xml --base a12f4baffb"
     assert command in readme
+
+
+def test_a_namespaced_stand_in_on_the_test_case_is_still_named(tmp_path):
+    """A namespace on the suite does not hide a stand-in on the test case."""
+    path = tmp_path / "result.xml"
+    path.write_text(
+        "<?xml version='1.0'?>\n"
+        '<testsuite xmlns="urn:example:junit">\n'
+        '<testcase classname="kit.Test" name="test_copy">'
+        '<properties><property name="proofscope_stand_in" value="store"/></properties>'
+        "</testcase>\n"
+        "</testsuite>\n",
+        encoding="utf-8",
+    )
+    expected = tmp_path / "expected.txt"
+    write_expected(expected, ["kit.Test\ttest_copy"])
+    code, report = proofscope.check(expected, [path])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok, with stand-ins: store"
+
+
+def test_a_stand_in_on_the_suite_is_not_named(tmp_path):
+    """A stand-in on the suite is ignored. Only the test case counts."""
+    path = tmp_path / "result.xml"
+    path.write_text(
+        "<?xml version='1.0'?>\n"
+        '<testsuite xmlns="urn:example:junit">\n'
+        '<properties><property name="proofscope_stand_in" value="suite store"/></properties>\n'
+        '<testcase classname="kit.Test" name="test_copy"></testcase>\n'
+        "</testsuite>\n",
+        encoding="utf-8",
+    )
+    expected = tmp_path / "expected.txt"
+    write_expected(expected, ["kit.Test\ttest_copy"])
+    code, report = proofscope.check(expected, [path])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok"
+    assert "stand-in" not in report
+
+
+def test_a_quoted_test_path_is_still_named(tmp_path):
+    """A non-ASCII test path that git quotes is still named, and the exit stays ok."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "tests").mkdir()
+    target = repo / "tests" / "test_résumé.py"
+    target.write_text("one\n", encoding="utf-8")
+    base = commit_repo(repo, "base")
+    target.write_text("two\n", encoding="utf-8")
+    commit_repo(repo, "edit")
+    quoted = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "core.quotepath=true",
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "--diff-filter=DM",
+            base,
+            "HEAD",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert quoted.stdout.startswith("M\t\"")
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+            "--base",
+            base,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok"
+    assert done.stdout.splitlines()[1] == "tests changed by this change: tests/test_résumé.py"
