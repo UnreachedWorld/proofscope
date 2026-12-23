@@ -1688,6 +1688,28 @@ def test_a_stand_in_on_the_suite_is_not_named(tmp_path):
     assert "stand-in" not in report
 
 
+def test_a_namespaced_revision_stays_missing(tmp_path):
+    """A namespace does not make a revision visible. The old lookup stays."""
+    stamp = "a" * 40
+    path = tmp_path / "result.xml"
+    path.write_text(
+        "<?xml version='1.0'?>\n"
+        '<testsuite xmlns="urn:example:junit">\n'
+        '<testcase classname="kit.Test" name="test_copy">'
+        f'<properties><property name="proofscope_revision" value="{stamp}"/></properties>'
+        "</testcase>\n"
+        "</testsuite>\n",
+        encoding="utf-8",
+    )
+    expected = tmp_path / "expected.txt"
+    write_expected(expected, ["kit.Test\ttest_copy"])
+    code, report = proofscope.check(expected, [path], expect_revision=stamp)
+    assert code == 1, report
+    assert report.startswith("proofscope: unknown\n")
+    assert f"revision missing: expected {stamp}" in report
+    assert "proofscope: ok" not in report
+
+
 def test_a_quoted_test_path_is_still_named(tmp_path):
     """A non-ASCII test path that git quotes is still named, and the exit stays ok."""
     repo = tmp_path / "repo"

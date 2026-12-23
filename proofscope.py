@@ -361,7 +361,7 @@ def case_stand_ins(case):
 def case_revisions(case):
     """Reads proofscope_revision values on one testcase (proofscope)."""
     values = []
-    for prop in case_properties(case):
+    for prop in case.findall("properties/property"):
         if prop.get("name") != "proofscope_revision":
             continue
         value = prop.get("value")
