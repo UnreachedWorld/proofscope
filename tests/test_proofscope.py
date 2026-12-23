@@ -1625,8 +1625,18 @@ def test_no_base_leaves_the_report_unchanged():
     assert "tests changed" not in done.stdout
 
 
-def test_the_readme_base_command_names_this_test_file():
-    """The README base command names this test file and still exits 0."""
+def test_the_readme_base_command_uses_its_own_repository(tmp_path):
+    """The base example uses its own checkout, not this repository's history."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    base = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (repo / "tests" / "test_keep.py").write_text("two\n", encoding="utf-8")
+    commit_repo(repo, "change")
     done = subprocess.run(
         [
             sys.executable,
@@ -1636,18 +1646,20 @@ def test_the_readme_base_command_names_this_test_file():
             "--results",
             str(ROOT / "examples/results.xml"),
             "--base",
-            "a12f4baffb",
+            base,
         ],
-        cwd=ROOT,
+        cwd=repo,
         capture_output=True,
         text=True,
     )
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.splitlines()[0] == "proofscope: ok"
-    assert done.stdout.splitlines()[1] == "tests changed by this change: tests/test_proofscope.py"
+    assert done.stdout.splitlines()[1] == "tests changed by this change: tests/test_keep.py"
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    command = "python3 proofscope.py --expected examples/expected.txt --results examples/results.xml --base a12f4baffb"
+    command = "python3 proofscope.py --expected examples/expected.txt --results examples/results.xml --base BASE"
     assert command in readme
+    assert "a12f4baffb" not in readme
+    assert "tests changed by this change: unknown" in readme
 
 
 def test_a_namespaced_stand_in_on_the_test_case_is_still_named(tmp_path):

@@ -91,13 +91,13 @@ The exit stays 0. A gap stays `proofscope: gap`, and the stand-ins are the next 
 
 ## Tests the change itself edited
 
-Run this inside the checkout. `BASE` is the commit the change started from. The line names test files that range edited or removed. A new test file is not listed. A name git would quote is still the file's own path. The exit does not change.
+Run this inside a checkout that contains the commit the change started from. Replace `BASE` with that commit. The line names test files that range edited or removed. A new test file is not listed. A name git would quote is still the file's own path. The exit does not change.
 
 ```
-python3 proofscope.py --expected examples/expected.txt --results examples/results.xml --base a12f4baffb
+python3 proofscope.py --expected examples/expected.txt --results examples/results.xml --base BASE
 ```
 
-On this branch that prints `tests changed by this change: tests/test_proofscope.py` under `proofscope: ok`. `none` means no test file was edited or removed. `unknown` means the base could not be read.
+Under `proofscope: ok` the next line is `tests changed by this change:` and the file names, or `none`. If `BASE` is not in the checkout, which is what a shallow copy or a downloaded folder sees, that line is `tests changed by this change: unknown`.
 
 ## Jest and Go
 
