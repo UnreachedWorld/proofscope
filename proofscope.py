@@ -9,6 +9,7 @@ game code and does not use the network.
 import argparse
 import json
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -329,6 +330,34 @@ def pytest_subtest_evidence(path, suite):
     return len(subtests)
 
 
+def case_properties(case):
+    """Property elements directly under one testcase. A namespace does not matter (proofscope)."""
+    found = []
+    for child in list(case):
+        if local_name(child.tag) != "properties":
+            continue
+        for prop in list(child):
+            if local_name(prop.tag) == "property":
+                found.append(prop)
+    return found
+
+
+def case_stand_ins(case):
+    """Reads proofscope_stand_in names on one testcase (proofscope)."""
+    names = []
+    for prop in case_properties(case):
+        if prop.get("name") != "proofscope_stand_in":
+            continue
+        value = prop.get("value")
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if value == "":
+            continue
+        names.append(value)
+    return names
+
+
 def case_revisions(case):
     """Reads proofscope_revision values on one testcase (proofscope)."""
     values = []
@@ -384,7 +413,7 @@ def revision_verdict(expect, observations):
     return "match", []
 
 
-def load_results(paths, pytest_report_log=None, revisions=None):
+def load_results(paths, pytest_report_log=None, revisions=None, stand_ins=None):
     """Reads every testcase once from each result file (proofscope)."""
     records = []
     unsupported = []
@@ -451,19 +480,86 @@ def load_results(paths, pytest_report_log=None, revisions=None):
                     revisions.extend(values)
                 else:
                     revisions.append(None)
+            if stand_ins is not None:
+                stand_ins.extend(case_stand_ins(case))
             if kind == "unsupported":
                 unsupported.append("unsupported record " + identity_text(identity))
     return records, unsupported, notes
 
 
-def check(expected_path, result_paths, *, pytest_report_log=None, expect_revision=None):
+def is_test_file(path):
+    """Says whether a path is a test file the change line should name (proofscope)."""
+    name = Path(path).name
+    return (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+
+
+def paths_from_diff(payload):
+    """Decodes NUL-delimited git name-status records into test paths (proofscope)."""
+    if payload.endswith(b"\0"):
+        payload = payload[:-1]
+    if payload == b"":
+        return []
+    parts = payload.split(b"\0")
+    if len(parts) % 2 != 0:
+        raise UnicodeError("incomplete name-status record")
+    names = []
+    for index in range(0, len(parts), 2):
+        status = parts[index].decode("ascii")
+        path = parts[index + 1].decode("utf-8")
+        if status not in ("D", "M"):
+            continue
+        if is_test_file(path):
+            names.append(path)
+    return names
+
+
+def changed_tests_line(base):
+    """Names test files edited or removed since base. A miss does not fail the check (proofscope)."""
+    if not isinstance(base, str) or base.strip() == "":
+        return "tests changed by this change: unknown"
+    try:
+        shown = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", base + "^{commit}"],
+            capture_output=True,
+            text=True,
+        )
+        if shown.returncode != 0:
+            return "tests changed by this change: unknown"
+        diff = subprocess.run(
+            [
+                "git",
+                "diff",
+                "-z",
+                "--no-renames",
+                "--name-status",
+                "--diff-filter=DM",
+                shown.stdout.strip(),
+                "HEAD",
+            ],
+            capture_output=True,
+        )
+        if diff.returncode != 0:
+            return "tests changed by this change: unknown"
+        names = paths_from_diff(diff.stdout)
+    except (OSError, UnicodeError):
+        return "tests changed by this change: unknown"
+    names = sorted(set(names))
+    if not names:
+        return "tests changed by this change: none"
+    return "tests changed by this change: " + ", ".join(names)
+
+
+def check(expected_path, result_paths, *, pytest_report_log=None, expect_revision=None, base=None):
     """Compares expected runs and skips with the results and returns an exit code and a report (proofscope, a126)."""
     if expect_revision is not None and re.fullmatch(r"[0-9a-f]{40}", expect_revision) is None:
         return 2, "proofscope: input\nexpect-revision must be 40 lowercase hex characters\n"
     revisions = [] if expect_revision is not None else None
+    stand_ins = []
     try:
         expected, expected_skips = load_expected(expected_path)
-        records, unsupported, notes = load_results(result_paths, pytest_report_log, revisions)
+        records, unsupported, notes = load_results(
+            result_paths, pytest_report_log, revisions, stand_ins
+        )
     except ValueError as error:
         return 2, "proofscope: input\n" + str(error) + "\n"
     passed = Counter(identity for identity, kind in records if kind == "passed")
@@ -505,13 +601,26 @@ def check(expected_path, result_paths, *, pytest_report_log=None, expect_revisio
     unsupported = sorted(unsupported)
     gap = any(items for _title, items, _counts in sections) or bool(unsupported)
     lines = ["proofscope: gap" if gap else "proofscope: ok", *notes]
+    shown_names = sorted(set(stand_ins))
+    shown = ", ".join(show_field(name) for name in shown_names)
+    if shown and not gap:
+        lines[0] = "proofscope: ok, with stand-ins: " + shown
+    elif shown:
+        lines.insert(1, "stand-ins: " + shown)
     if expect_revision is not None:
         status, extra = revision_verdict(expect_revision, revisions)
         if status != "match":
-            lines[0] = "proofscope: unknown" if status == "unknown" else "proofscope: gap"
+            if shown and lines[0].startswith("proofscope: ok"):
+                lines[0] = "proofscope: unknown" if status == "unknown" else "proofscope: gap"
+                lines.insert(1, "stand-ins: " + shown)
+            else:
+                lines[0] = "proofscope: unknown" if status == "unknown" else "proofscope: gap"
             gap = True
-            for offset, line in enumerate(extra, start=1):
+            insert_at = 2 if shown else 1
+            for offset, line in enumerate(extra, start=insert_at):
                 lines.insert(offset, line)
+    if base is not None:
+        lines.append(changed_tests_line(base))
     lines.append(f"unsupported: {len(unsupported)}")
     for item in unsupported:
         lines.append(item)
@@ -606,6 +715,7 @@ def main(argv=None):
     parser.add_argument("--results", required=True, action="append")
     parser.add_argument("--pytest-report-log", help="pytest 9 report-log JSONL stamped by proofscope_pytest in the same invocation as JUnit")
     parser.add_argument("--expect-revision", help="40 lowercase hex characters the results must all carry")
+    parser.add_argument("--base", help="commit the checked change started from; names test files it edited or removed")
     args = parser.parse_args(incoming)
     if args.expect_revision is not None and re.fullmatch(r"[0-9a-f]{40}", args.expect_revision) is None:
         sys.stdout.write("proofscope: input\nexpect-revision must be 40 lowercase hex characters\n")
@@ -618,6 +728,7 @@ def main(argv=None):
         args.results,
         pytest_report_log=args.pytest_report_log,
         expect_revision=args.expect_revision,
+        base=args.base,
     )
     sys.stdout.write(report)
     return code

@@ -1432,3 +1432,341 @@ def test_the_readme_and_spec_say_the_stamp_is_the_runner_word(tmp_path):
     assert STAMP_SENTENCE in readme
     assert STAMP_SENTENCE in spec
     assert CI_REVISION_LINE in readme
+
+
+def test_a_named_stand_in_is_not_a_plain_ok(tmp_path):
+    """A results file that names a stand-in does not say plain ok."""
+    body = case(
+        "kit.Test",
+        "test_copy",
+        '<properties><property name="proofscope_stand_in" value="made-up store"/></properties>',
+    )
+    code, report = run(tmp_path, ["kit.Test\ttest_copy"], [body])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok, with stand-ins: made-up store"
+
+
+def test_stand_in_names_are_unique_and_sorted(tmp_path):
+    """Empty and repeated stand-in names drop out, and the rest are sorted."""
+    body = case(
+        "kit.Test",
+        "test_copy",
+        "<properties>"
+        '<property name="proofscope_stand_in" value="made-up store"/>'
+        '<property name="proofscope_stand_in" value=""/>'
+        '<property name="proofscope_stand_in" value=" fake systemctl "/>'
+        '<property name="proofscope_stand_in" value="made-up store"/>'
+        "</properties>",
+    )
+    code, report = run(tmp_path, ["kit.Test\ttest_copy"], [body])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok, with stand-ins: fake systemctl, made-up store"
+
+
+def test_a_gap_keeps_gap_and_names_the_stand_in(tmp_path):
+    """A missing test stays a gap, and the stand-in is the next line."""
+    body = case(
+        "kit.Test",
+        "test_other",
+        '<properties><property name="proofscope_stand_in" value="made-up store"/></properties>',
+    )
+    code, report = run(tmp_path, ["kit.Test\ttest_copy"], [body])
+    assert code == 1, report
+    lines = report.splitlines()
+    assert lines[0] == "proofscope: gap"
+    assert lines[1] == "stand-ins: made-up store"
+
+
+def test_no_stand_in_field_stays_plain_ok(tmp_path):
+    """A result with no stand-in field still says plain ok."""
+    code, report = run(tmp_path, ["kit.Test\ttest_copy"], [case("kit.Test", "test_copy")])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok"
+    assert "stand-in" not in report
+
+
+def test_the_readme_stand_in_command_prints_the_named_line():
+    """The README stand-in command prints the named line and exits 0."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/stand-in-expected.txt"),
+            "--results",
+            str(ROOT / "examples/stand-in-results.xml"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok, with stand-ins: made-up store"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    command = "python3 proofscope.py --expected examples/stand-in-expected.txt --results examples/stand-in-results.xml"
+    assert command in readme
+
+
+def init_repo(repo):
+    """Makes a tiny git checkout the changed-test line can read (proofscope)."""
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "src").mkdir()
+    (repo / "tests").mkdir()
+    (repo / "src" / "app.py").write_text("one\n", encoding="utf-8")
+    (repo / "tests" / "test_keep.py").write_text("one\n", encoding="utf-8")
+    (repo / "tests" / "test_drop.py").write_text("one\n", encoding="utf-8")
+    commit_repo(repo, "base")
+
+
+def commit_repo(repo, message):
+    """Commits the tiny checkout with a fixed name (proofscope)."""
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=example@example.com",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ],
+        check=True,
+    )
+    done = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def test_a_base_names_tests_the_change_edited_or_removed(tmp_path):
+    """The line names edited and removed test files, and the exit stays ok."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    base = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (repo / "src" / "app.py").write_text("two\n", encoding="utf-8")
+    (repo / "tests" / "test_keep.py").write_text("two\n", encoding="utf-8")
+    (repo / "tests" / "test_drop.py").unlink()
+    (repo / "tests" / "test_new.py").write_text("new\n", encoding="utf-8")
+    commit_repo(repo, "change")
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+            "--base",
+            base,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok"
+    assert done.stdout.splitlines()[1] == "tests changed by this change: tests/test_drop.py, tests/test_keep.py"
+    assert "src/app.py" not in done.stdout
+    assert "test_new.py" not in done.stdout
+
+
+def test_a_base_that_cannot_be_read_does_not_fail(tmp_path):
+    """A bad base is unknown, and an ok result still exits 0."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+            "--base",
+            "not-a-commit",
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "tests changed by this change: unknown" in done.stdout.splitlines()
+
+
+def test_no_base_leaves_the_report_unchanged():
+    """Without a base, the report does not name changed tests."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok"
+    assert "tests changed" not in done.stdout
+
+
+def test_the_readme_base_command_uses_its_own_repository(tmp_path):
+    """The base example uses its own checkout, not this repository's history."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    base = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (repo / "tests" / "test_keep.py").write_text("two\n", encoding="utf-8")
+    commit_repo(repo, "change")
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+            "--base",
+            base,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok"
+    assert done.stdout.splitlines()[1] == "tests changed by this change: tests/test_keep.py"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    command = "python3 proofscope.py --expected examples/expected.txt --results examples/results.xml --base BASE"
+    assert command in readme
+    assert "a12f4baffb" not in readme
+    assert "tests changed by this change: unknown" in readme
+
+
+def test_a_namespaced_stand_in_on_the_test_case_is_still_named(tmp_path):
+    """A namespace on the suite does not hide a stand-in on the test case."""
+    path = tmp_path / "result.xml"
+    path.write_text(
+        "<?xml version='1.0'?>\n"
+        '<testsuite xmlns="urn:example:junit">\n'
+        '<testcase classname="kit.Test" name="test_copy">'
+        '<properties><property name="proofscope_stand_in" value="store"/></properties>'
+        "</testcase>\n"
+        "</testsuite>\n",
+        encoding="utf-8",
+    )
+    expected = tmp_path / "expected.txt"
+    write_expected(expected, ["kit.Test\ttest_copy"])
+    code, report = proofscope.check(expected, [path])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok, with stand-ins: store"
+
+
+def test_a_stand_in_on_the_suite_is_not_named(tmp_path):
+    """A stand-in on the suite is ignored. Only the test case counts."""
+    path = tmp_path / "result.xml"
+    path.write_text(
+        "<?xml version='1.0'?>\n"
+        '<testsuite xmlns="urn:example:junit">\n'
+        '<properties><property name="proofscope_stand_in" value="suite store"/></properties>\n'
+        '<testcase classname="kit.Test" name="test_copy"></testcase>\n'
+        "</testsuite>\n",
+        encoding="utf-8",
+    )
+    expected = tmp_path / "expected.txt"
+    write_expected(expected, ["kit.Test\ttest_copy"])
+    code, report = proofscope.check(expected, [path])
+    assert code == 0, report
+    assert report.splitlines()[0] == "proofscope: ok"
+    assert "stand-in" not in report
+
+
+def test_a_namespaced_revision_stays_missing(tmp_path):
+    """A namespace does not make a revision visible. The old lookup stays."""
+    stamp = "a" * 40
+    path = tmp_path / "result.xml"
+    path.write_text(
+        "<?xml version='1.0'?>\n"
+        '<testsuite xmlns="urn:example:junit">\n'
+        '<testcase classname="kit.Test" name="test_copy">'
+        f'<properties><property name="proofscope_revision" value="{stamp}"/></properties>'
+        "</testcase>\n"
+        "</testsuite>\n",
+        encoding="utf-8",
+    )
+    expected = tmp_path / "expected.txt"
+    write_expected(expected, ["kit.Test\ttest_copy"])
+    code, report = proofscope.check(expected, [path], expect_revision=stamp)
+    assert code == 1, report
+    assert report.startswith("proofscope: unknown\n")
+    assert f"revision missing: expected {stamp}" in report
+    assert "proofscope: ok" not in report
+
+
+def test_a_quoted_test_path_is_still_named(tmp_path):
+    """A non-ASCII test path that git quotes is still named, and the exit stays ok."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "tests").mkdir()
+    target = repo / "tests" / "test_résumé.py"
+    target.write_text("one\n", encoding="utf-8")
+    base = commit_repo(repo, "base")
+    target.write_text("two\n", encoding="utf-8")
+    commit_repo(repo, "edit")
+    quoted = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "core.quotepath=true",
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "--diff-filter=DM",
+            base,
+            "HEAD",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert quoted.stdout.startswith("M\t\"")
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--expected",
+            str(ROOT / "examples/expected.txt"),
+            "--results",
+            str(ROOT / "examples/results.xml"),
+            "--base",
+            base,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == "proofscope: ok"
+    assert done.stdout.splitlines()[1] == "tests changed by this change: tests/test_résumé.py"
